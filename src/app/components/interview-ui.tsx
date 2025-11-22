@@ -75,13 +75,14 @@ const InterviewUI = () => {
     }
     
     try {
-      const analysis = await analyzeUserAnswer({ answer });
+      const analysis = await analyzeUserAnswer({ answer, question });
 
       const newHistoryEntry: QAPair = {
         question: question,
         answer: answer,
         correctedAnswer: analysis.correctedAnswer,
         keywords: analysis.keywords,
+        scores: analysis.scores,
       };
       const updatedHistory = [...currentHistory, newHistoryEntry];
       setHistory(updatedHistory);
