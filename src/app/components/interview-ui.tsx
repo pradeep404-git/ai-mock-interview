@@ -33,6 +33,7 @@ const InterviewUI = () => {
   const [currentQuestion, setCurrentQuestion] = useState<string | null>(null);
   const [transcript, setTranscript] = useState('');
   const [history, setHistory] = useLocalStorage<QAPair[]>('interviewHistory', []);
+  const [isAnswering, setIsAnswering] = useState(false);
   const { toast } = useToast();
 
   const recognitionRef = useRef<any>(null);
@@ -56,6 +57,7 @@ const InterviewUI = () => {
 
   const processAnswer = useCallback(async (answer: string, question: string, currentHistory: QAPair[]) => {
     setIsLoading(true);
+    setIsAnswering(false);
     try {
       const analysis = await analyzeUserAnswer({ answer });
 
@@ -91,12 +93,8 @@ const InterviewUI = () => {
       });
     } finally {
       setIsLoading(false);
-      // Restart listening only if the interview is still in progress
-      if (interviewState === 'in-progress' && history.length < INTERVIEW_LENGTH -1) {
-        recognitionRef.current?.start();
-      }
     }
-  }, [setHistory, toast, endInterview, interviewState, history.length]);
+  }, [setHistory, toast, endInterview]);
 
 
   const handleSpeechPause = useCallback(() => {
@@ -135,14 +133,6 @@ const InterviewUI = () => {
     recognition.onstart = () => setIsListening(true);
     recognition.onend = () => {
         setIsListening(false);
-        // This is to handle cases where speech recognition stops unexpectedly.
-        if (interviewState === 'in-progress' && history.length < INTERVIEW_LENGTH) {
-            // Check if we are not already processing an answer
-            if (!isLoading) {
-                 console.log("Restarting recognition due to unexpected stop.");
-                 recognition.start();
-            }
-        }
     };
     recognition.onerror = (event: any) => {
        if (event.error !== 'no-speech' && event.error !== 'aborted') {
@@ -159,11 +149,17 @@ const InterviewUI = () => {
       if (pauseTimeoutRef.current) clearTimeout(pauseTimeoutRef.current);
 
       let finalTranscript = transcript;
+      let interimTranscript = '';
       for (let i = event.resultIndex; i < event.results.length; ++i) {
         if (event.results[i].isFinal) {
           finalTranscript += event.results[i][0].transcript.trim() + ' ';
+        } else {
+            interimTranscript += event.results[i][0].transcript;
         }
       }
+      // For a more responsive feel, we can update the transcript with interim results
+      // but only the final transcript is processed.
+      // Here we just update the final transcript when it's ready.
       setTranscript(finalTranscript);
 
       pauseTimeoutRef.current = setTimeout(() => {
@@ -180,14 +176,13 @@ const InterviewUI = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [toast, handleSpeechPause]);
 
-  useEffect(() => {
-    if (interviewState === 'in-progress' && currentQuestion && !isLoading && !isListening) {
-      if(history.length < INTERVIEW_LENGTH) {
-        recognitionRef.current?.start();
-      }
+  const startRecording = () => {
+    if (recognitionRef.current && !isListening) {
+      setTranscript('');
+      setIsAnswering(true);
+      recognitionRef.current.start();
     }
-  }, [interviewState, currentQuestion, isLoading, isListening, history.length]);
-
+  };
 
   const startInterview = async () => {
     if (!jobTitle.trim()) {
@@ -203,6 +198,7 @@ const InterviewUI = () => {
     setInterviewState('in-progress');
     setIsLoading(true);
     setCurrentQuestion(null);
+    setIsAnswering(false);
 
     try {
       const { question } = await generateInitialQuestion({ jobTitle });
@@ -234,6 +230,7 @@ const InterviewUI = () => {
     setTranscript('');
     setCurrentQuestion(null);
     setIsLoading(false);
+    setIsAnswering(false);
   };
 
   const renderContent = () => {
@@ -305,6 +302,14 @@ const InterviewUI = () => {
             </div>
             <div className="md:w-1/2 flex flex-col">
               <QAHistory history={history} currentQuestion={currentQuestion} isLoading={isLoading} />
+                 {!isLoading && currentQuestion && !isAnswering && (
+                <div className="mt-4 flex justify-center">
+                  <Button onClick={startRecording} size="lg" className="h-16 text-xl">
+                    <Mic className="mr-2 h-6 w-6" />
+                    Start Answering
+                  </Button>
+                </div>
+              )}
             </div>
             <Button
               onClick={forceEndInterview}
