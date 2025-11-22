@@ -52,6 +52,9 @@ const InterviewUI = () => {
       description: `Great job! You've completed the interview.`,
       duration: 5000,
     });
+    if (document.fullscreenElement) {
+      document.exitFullscreen();
+    }
   }, [toast]);
 
   const processAnswer = useCallback(async (answer: string, question: string, currentHistory: QAPair[]) => {
@@ -230,6 +233,13 @@ const InterviewUI = () => {
       });
       return;
     }
+
+    try {
+        await document.documentElement.requestFullscreen();
+    } catch (error) {
+        console.warn("Could not enter fullscreen mode:", error);
+    }
+    
     setHistory([]);
     setCurrentAnswer('');
     setInterviewState('in-progress');
