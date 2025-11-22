@@ -1,13 +1,14 @@
 "use client";
 
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
 import WebcamFeed from './webcam-feed';
 import TranscriptionBox from './transcription-box';
 import QAHistory from './qa-history';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Loader2, Play, Square, AlertCircle, Mic, Bot } from 'lucide-react';
+import { Loader2, Play, Square, Mic, Bot, Award } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import useLocalStorage from '@/app/hooks/use-local-storage';
 import { QAPair } from '@/lib/types';
@@ -22,9 +23,11 @@ declare global {
   }
 }
 
+const INTERVIEW_LENGTH = 5;
+
 const InterviewUI = () => {
   const [jobTitle, setJobTitle] = useState('');
-  const [interviewActive, setInterviewActive] = useState(false);
+  const [interviewState, setInterviewState] = useState<'pre-interview' | 'in-progress' | 'finished'>('pre-interview');
   const [isLoading, setIsLoading] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [currentQuestion, setCurrentQuestion] = useState<string | null>(null);
@@ -35,8 +38,21 @@ const InterviewUI = () => {
   const recognitionRef = useRef<any>(null);
   const pauseTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
+  const endInterview = useCallback(() => {
+    setInterviewState('finished');
+    recognitionRef.current?.stop();
+    if (pauseTimeoutRef.current) clearTimeout(pauseTimeoutRef.current);
+    setCurrentQuestion(null);
+    setTranscript('');
+    toast({ 
+      title: "Interview Complete!", 
+      description: `Great job! You've completed all ${INTERVIEW_LENGTH} questions.`,
+      duration: 5000,
+    });
+  }, [toast]);
+
   const handleSpeechPause = useCallback(async () => {
-    if (!transcript.trim()) return;
+    if (!transcript.trim() || !currentQuestion) return;
     
     setIsListening(false);
     setIsLoading(true);
@@ -45,21 +61,29 @@ const InterviewUI = () => {
       const analysis = await analyzeUserAnswer({ answer: transcript });
       
       const newHistoryEntry: QAPair = {
-        question: currentQuestion!,
+        question: currentQuestion,
         answer: transcript,
         correctedAnswer: analysis.correctedAnswer,
         keywords: analysis.keywords,
       };
-      setHistory(prev => [...prev, newHistoryEntry]);
+      const updatedHistory = [...history, newHistoryEntry];
+      setHistory(updatedHistory);
+      setTranscript('');
+
+
+      if (updatedHistory.length >= INTERVIEW_LENGTH) {
+        endInterview();
+        return;
+      }
 
       const followUp = await generateFollowUpQuestion({
-        previousQuestion: currentQuestion!,
+        previousQuestion: currentQuestion,
         answer: transcript,
         keywords: analysis.keywords,
+        questionHistory: updatedHistory.map(h => h.question),
       });
 
       setCurrentQuestion(followUp.followUpQuestion);
-      setTranscript('');
 
     } catch (error) {
       console.error("AI Error:", error);
@@ -68,14 +92,13 @@ const InterviewUI = () => {
         title: "AI Error",
         description: "Could not process your answer. Please try again.",
       });
-      // Allow user to retry
     } finally {
       setIsLoading(false);
-      if (interviewActive) {
+      if (interviewState === 'in-progress') {
         recognitionRef.current?.start();
       }
     }
-  }, [transcript, currentQuestion, setHistory, toast, interviewActive]);
+  }, [transcript, currentQuestion, history, setHistory, toast, interviewState, endInterview]);
 
   useEffect(() => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -94,54 +117,47 @@ const InterviewUI = () => {
     recognition.lang = 'en-US';
 
     recognition.onstart = () => setIsListening(true);
-    recognition.onend = () => {
-        setIsListening(false);
-        // If the interview is still active, it might have been an automatic timeout.
-        // We let the pause handler decide if it should restart.
-    };
+    recognition.onend = () => setIsListening(false);
     recognition.onerror = (event: any) => {
       console.error("Speech Recognition Error:", event.error);
-      toast({
-        variant: "destructive",
-        title: "Speech Recognition Error",
-        description: event.error,
-      });
+      if (event.error !== 'no-speech') {
+        toast({
+          variant: "destructive",
+          title: "Speech Recognition Error",
+          description: event.error,
+        });
+      }
       setIsListening(false);
     };
 
     recognition.onresult = (event: any) => {
-      let finalTranscript = '';
+      if (pauseTimeoutRef.current) clearTimeout(pauseTimeoutRef.current);
+
       let interimTranscript = '';
+      let finalTranscript = transcript; // Start with existing transcript
 
       for (let i = event.resultIndex; i < event.results.length; ++i) {
         if (event.results[i].isFinal) {
-          finalTranscript += event.results[i][0].transcript;
+          finalTranscript += event.results[i][0].transcript + ' ';
         } else {
           interimTranscript += event.results[i][0].transcript;
         }
       }
-
-      setTranscript(prev => prev + finalTranscript);
-      // For live feedback, you might want a separate state for interim results
-      // but for simplicity, we focus on the final transcript pause.
+      // We only update with the final transcript part to avoid complexity
+      setTranscript(finalTranscript);
       
-      if (pauseTimeoutRef.current) {
-        clearTimeout(pauseTimeoutRef.current);
-      }
       pauseTimeoutRef.current = setTimeout(() => {
         handleSpeechPause();
-      }, 1500);
+      }, 2000); // Increased pause time
     };
 
     recognitionRef.current = recognition;
 
     return () => {
       recognition.stop();
-      if (pauseTimeoutRef.current) {
-        clearTimeout(pauseTimeoutRef.current);
-      }
+      if (pauseTimeoutRef.current) clearTimeout(pauseTimeoutRef.current);
     };
-  }, [toast, handleSpeechPause]);
+  }, [toast, handleSpeechPause, transcript]);
 
   const startInterview = async () => {
     if (!jobTitle.trim()) {
@@ -153,7 +169,7 @@ const InterviewUI = () => {
       return;
     }
     setHistory([]);
-    setInterviewActive(true);
+    setInterviewState('in-progress');
     setIsLoading(true);
     setCurrentQuestion(null);
 
@@ -166,83 +182,144 @@ const InterviewUI = () => {
       toast({
         variant: "destructive",
         title: "Failed to Start Interview",
-        description: "Could not generate the first question. Please check your API key and try again.",
+        description: "Could not generate the first question. Please try again.",
       });
-      setInterviewActive(false);
+      setInterviewState('pre-interview');
     } finally {
       setIsLoading(false);
     }
   };
 
-  const endInterview = () => {
-    setInterviewActive(false);
-    recognitionRef.current?.stop();
-    if (pauseTimeoutRef.current) clearTimeout(pauseTimeoutRef.current);
-    setCurrentQuestion(null);
-    setTranscript('');
+  const resetInterview = () => {
+    setInterviewState('pre-interview');
     setJobTitle('');
-    toast({ title: "Interview Ended", description: "Your interview history is saved." });
+    setHistory([]);
+  };
+
+  const renderContent = () => {
+    switch (interviewState) {
+      case 'pre-interview':
+        return (
+          <motion.div
+            key="pre-interview"
+            initial={{ opacity: 0, scale: 0.9 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.9 }}
+            transition={{ duration: 0.5, ease: 'easeInOut' }}
+            className="flex items-center justify-center min-h-screen p-4"
+          >
+            <Card className="w-full max-w-lg shadow-2xl border-0 bg-white/80 backdrop-blur-sm">
+              <CardHeader className="text-center">
+                 <div className="flex justify-center mb-4">
+                  <motion.div
+                    animate={{ rotate: [0, 10, -10, 0], scale: [1, 1.1, 1]}}
+                    transition={{ duration: 1, repeat: Infinity, repeatType: 'reverse' }}
+                  >
+                    <Bot className="w-16 h-16 text-primary"/>
+                  </motion.div>
+                </div>
+                <CardTitle className="text-3xl font-bold tracking-tight">AI Mock Interview</CardTitle>
+                <CardDescription className="text-lg text-muted-foreground mt-2">
+                  Hone your skills for your dream job. Enter a role to begin.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-6 p-8">
+                <Input
+                  type="text"
+                  placeholder="e.g., Senior Frontend Developer"
+                  value={jobTitle}
+                  onChange={(e) => setJobTitle(e.target.value)}
+                  disabled={isLoading}
+                  className="h-14 text-lg text-center"
+                />
+                <Button
+                  onClick={startInterview}
+                  disabled={isLoading}
+                  className="w-full h-14 text-xl font-semibold"
+                  size="lg"
+                >
+                  {isLoading ? (
+                    <Loader2 className="mr-2 h-6 w-6 animate-spin" />
+                  ) : (
+                    <Play className="mr-2 h-6 w-6" />
+                  )}
+                  Start Interview
+                </Button>
+              </CardContent>
+            </Card>
+          </motion.div>
+        );
+
+      case 'in-progress':
+        return (
+          <motion.div 
+            key="in-progress"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ duration: 0.7 }}
+            className="flex flex-col md:flex-row h-screen p-4 gap-6"
+          >
+            <div className="md:w-1/2 flex flex-col gap-6">
+              <WebcamFeed />
+              <TranscriptionBox transcript={transcript} isListening={isListening} />
+            </div>
+            <div className="md:w-1/2 flex flex-col">
+              <QAHistory history={history} currentQuestion={currentQuestion} isLoading={isLoading} />
+            </div>
+            <Button
+              onClick={endInterview}
+              variant="destructive"
+              className="fixed bottom-6 right-6 h-16 w-16 rounded-full shadow-lg z-50 animate-pulse"
+              size="icon"
+              aria-label="End Interview"
+            >
+              <Square className="h-7 w-7" />
+            </Button>
+          </motion.div>
+        );
+
+      case 'finished':
+        return (
+           <motion.div
+            key="finished"
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.5, ease: 'easeOut' }}
+            className="flex flex-col items-center justify-center min-h-screen p-4 space-y-8"
+          >
+            <Card className="w-full max-w-2xl text-center shadow-2xl border-0 bg-white/80 backdrop-blur-sm">
+              <CardHeader>
+                 <div className="flex justify-center mb-4">
+                   <motion.div
+                    initial={{ scale: 0 }}
+                    animate={{ scale: 1, rotate: 360 }}
+                    transition={{ type: 'spring', stiffness: 150, delay: 0.2 }}
+                  >
+                    <Award className="w-20 h-20 text-yellow-500"/>
+                  </motion.div>
+                </div>
+                <CardTitle className="text-4xl font-bold tracking-tight">Interview Complete!</CardTitle>
+                <CardDescription className="text-xl text-muted-foreground mt-2">
+                  You did a great job. Here's your performance summary.
+                </CardDescription>
+              </CardHeader>
+            </Card>
+            <div className="w-full max-w-4xl">
+              <QAHistory history={history} currentQuestion={null} isLoading={false} />
+            </div>
+            <Button onClick={resetInterview} size="lg" className="h-14 text-xl font-semibold">
+              Start New Interview
+            </Button>
+          </motion.div>
+        );
+    }
   };
   
-  if (!interviewActive) {
-    return (
-      <div className="flex items-center justify-center min-h-screen p-4">
-        <Card className="w-full max-w-md shadow-2xl">
-          <CardHeader>
-            <div className="flex justify-center mb-4">
-              <Bot className="w-12 h-12 text-primary"/>
-            </div>
-            <CardTitle className="text-center text-2xl font-bold">AI Mock Interview</CardTitle>
-            <CardDescription className="text-center">
-              Prepare for your next interview. Enter a job title to begin.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <Input
-              type="text"
-              placeholder="e.g., Senior Frontend Developer"
-              value={jobTitle}
-              onChange={(e) => setJobTitle(e.target.value)}
-              disabled={isLoading}
-              className="h-12 text-base"
-            />
-            <Button
-              onClick={startInterview}
-              disabled={isLoading}
-              className="w-full h-12 text-lg"
-              size="lg"
-            >
-              {isLoading ? (
-                <Loader2 className="mr-2 h-5 w-5 animate-spin" />
-              ) : (
-                <Play className="mr-2 h-5 w-5" />
-              )}
-              Start Interview
-            </Button>
-          </CardContent>
-        </Card>
-      </div>
-    );
-  }
-
   return (
-    <div className="flex flex-col md:flex-row h-screen p-4 gap-4">
-      <div className="md:w-1/2 flex flex-col gap-4">
-        <WebcamFeed />
-        <TranscriptionBox transcript={transcript} isListening={isListening} />
-      </div>
-      <div className="md:w-1/2 flex flex-col">
-        <QAHistory history={history} currentQuestion={currentQuestion} isLoading={isLoading} />
-      </div>
-      <Button
-        onClick={endInterview}
-        variant="destructive"
-        className="fixed bottom-6 right-6 h-14 w-14 rounded-full shadow-lg z-50"
-        size="icon"
-        aria-label="End Interview"
-      >
-        <Square className="h-6 w-6" />
-      </Button>
+    <div className="bg-gradient-to-br from-blue-50 via-indigo-50 to-purple-50 min-h-screen">
+      <AnimatePresence mode="wait">
+        {renderContent()}
+      </AnimatePresence>
     </div>
   );
 };
