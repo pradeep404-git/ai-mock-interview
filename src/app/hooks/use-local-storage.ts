@@ -34,9 +34,16 @@ function useLocalStorage<T>(key: string, initialValue: T): [T, (value: T) => voi
     if (isClient) {
         const item = window.localStorage.getItem(key);
         if (item) {
-            setStoredValue(JSON.parse(item));
+            try {
+                setStoredValue(JSON.parse(item));
+            } catch (error) {
+                console.error(error);
+                // If parsing fails, fall back to initial value
+                setStoredValue(initialValue);
+            }
         }
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, isClient]);
 
   return [storedValue, setValue];

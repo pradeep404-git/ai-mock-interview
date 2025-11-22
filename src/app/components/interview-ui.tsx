@@ -139,8 +139,8 @@ const InterviewUI = () => {
         if (interviewState === 'in-progress' && history.length < INTERVIEW_LENGTH) {
             // Check if we are not already processing an answer
             if (!isLoading) {
-                 // console.log("Restarting recognition due to unexpected stop.");
-                 // recognition.start();
+                 console.log("Restarting recognition due to unexpected stop.");
+                 recognition.start();
             }
         }
     };
@@ -366,5 +366,3 @@ const InterviewUI = () => {
 };
 
 export default InterviewUI;
-
-    
