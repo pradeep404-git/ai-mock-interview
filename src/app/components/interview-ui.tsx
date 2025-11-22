@@ -39,37 +39,35 @@ const InterviewUI = () => {
   const pauseTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   const endInterview = useCallback(() => {
-    setInterviewState('finished');
-    recognitionRef.current?.stop();
+    if (recognitionRef.current) {
+      recognitionRef.current.stop();
+    }
     if (pauseTimeoutRef.current) clearTimeout(pauseTimeoutRef.current);
+    setInterviewState('finished');
+    setIsListening(false);
     setCurrentQuestion(null);
     setTranscript('');
-    toast({ 
-      title: "Interview Complete!", 
+    toast({
+      title: "Interview Complete!",
       description: `Great job! You've completed all ${INTERVIEW_LENGTH} questions.`,
       duration: 5000,
     });
   }, [toast]);
 
-  const handleSpeechPause = useCallback(async () => {
-    if (!transcript.trim() || !currentQuestion) return;
-    
-    setIsListening(false);
+  const processAnswer = useCallback(async (answer: string, question: string, currentHistory: QAPair[]) => {
     setIsLoading(true);
-
     try {
-      const analysis = await analyzeUserAnswer({ answer: transcript });
-      
+      const analysis = await analyzeUserAnswer({ answer });
+
       const newHistoryEntry: QAPair = {
-        question: currentQuestion,
-        answer: transcript,
+        question: question,
+        answer: answer,
         correctedAnswer: analysis.correctedAnswer,
         keywords: analysis.keywords,
       };
-      const updatedHistory = [...history, newHistoryEntry];
+      const updatedHistory = [...currentHistory, newHistoryEntry];
       setHistory(updatedHistory);
       setTranscript('');
-
 
       if (updatedHistory.length >= INTERVIEW_LENGTH) {
         endInterview();
@@ -77,14 +75,13 @@ const InterviewUI = () => {
       }
 
       const followUp = await generateFollowUpQuestion({
-        previousQuestion: currentQuestion,
-        answer: transcript,
+        previousQuestion: question,
+        answer: answer,
         keywords: analysis.keywords,
         questionHistory: updatedHistory.map(h => h.question),
       });
 
       setCurrentQuestion(followUp.followUpQuestion);
-
     } catch (error) {
       console.error("AI Error:", error);
       toast({
@@ -94,11 +91,30 @@ const InterviewUI = () => {
       });
     } finally {
       setIsLoading(false);
-      if (interviewState === 'in-progress') {
+      // Restart listening only if the interview is still in progress
+      if (interviewState === 'in-progress' && history.length < INTERVIEW_LENGTH -1) {
         recognitionRef.current?.start();
       }
     }
-  }, [transcript, currentQuestion, history, setHistory, toast, interviewState, endInterview]);
+  }, [setHistory, toast, endInterview, interviewState, history.length]);
+
+
+  const handleSpeechPause = useCallback(() => {
+    const finalTranscript = transcript.trim();
+    if (!finalTranscript || !currentQuestion) return;
+
+    if (recognitionRef.current) {
+        recognitionRef.current.stop();
+    }
+    setIsListening(false);
+    if (pauseTimeoutRef.current) {
+        clearTimeout(pauseTimeoutRef.current);
+        pauseTimeoutRef.current = null;
+    }
+
+    processAnswer(finalTranscript, currentQuestion, history);
+
+  }, [transcript, currentQuestion, history, processAnswer]);
 
   useEffect(() => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -117,10 +133,20 @@ const InterviewUI = () => {
     recognition.lang = 'en-US';
 
     recognition.onstart = () => setIsListening(true);
-    recognition.onend = () => setIsListening(false);
+    recognition.onend = () => {
+        setIsListening(false);
+        // This is to handle cases where speech recognition stops unexpectedly.
+        if (interviewState === 'in-progress' && history.length < INTERVIEW_LENGTH) {
+            // Check if we are not already processing an answer
+            if (!isLoading) {
+                 // console.log("Restarting recognition due to unexpected stop.");
+                 // recognition.start();
+            }
+        }
+    };
     recognition.onerror = (event: any) => {
       console.error("Speech Recognition Error:", event.error);
-      if (event.error !== 'no-speech') {
+       if (event.error !== 'no-speech' && event.error !== 'aborted') {
         toast({
           variant: "destructive",
           title: "Speech Recognition Error",
@@ -133,31 +159,36 @@ const InterviewUI = () => {
     recognition.onresult = (event: any) => {
       if (pauseTimeoutRef.current) clearTimeout(pauseTimeoutRef.current);
 
-      let interimTranscript = '';
-      let finalTranscript = transcript; // Start with existing transcript
-
+      let finalTranscript = transcript;
       for (let i = event.resultIndex; i < event.results.length; ++i) {
         if (event.results[i].isFinal) {
-          finalTranscript += event.results[i][0].transcript + ' ';
-        } else {
-          interimTranscript += event.results[i][0].transcript;
+          finalTranscript += event.results[i][0].transcript.trim() + ' ';
         }
       }
-      // We only update with the final transcript part to avoid complexity
       setTranscript(finalTranscript);
-      
+
       pauseTimeoutRef.current = setTimeout(() => {
         handleSpeechPause();
-      }, 2000); // Increased pause time
+      }, 2500);
     };
 
     recognitionRef.current = recognition;
 
     return () => {
-      recognition.stop();
+      recognition.abort();
       if (pauseTimeoutRef.current) clearTimeout(pauseTimeoutRef.current);
     };
-  }, [toast, handleSpeechPause, transcript]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [toast, handleSpeechPause]);
+
+  useEffect(() => {
+    if (interviewState === 'in-progress' && currentQuestion && !isLoading && !isListening) {
+      if(history.length < INTERVIEW_LENGTH) {
+        recognitionRef.current?.start();
+      }
+    }
+  }, [interviewState, currentQuestion, isLoading, isListening, history.length]);
+
 
   const startInterview = async () => {
     if (!jobTitle.trim()) {
@@ -169,6 +200,7 @@ const InterviewUI = () => {
       return;
     }
     setHistory([]);
+    setTranscript('');
     setInterviewState('in-progress');
     setIsLoading(true);
     setCurrentQuestion(null);
@@ -176,7 +208,6 @@ const InterviewUI = () => {
     try {
       const { question } = await generateInitialQuestion({ jobTitle });
       setCurrentQuestion(question);
-      recognitionRef.current?.start();
     } catch (error) {
       console.error("Error starting interview:", error);
       toast({
@@ -190,10 +221,20 @@ const InterviewUI = () => {
     }
   };
 
+  const forceEndInterview = () => {
+    if(recognitionRef.current) recognitionRef.current.stop();
+    if(pauseTimeoutRef.current) clearTimeout(pauseTimeoutRef.current);
+    endInterview();
+  }
+
+
   const resetInterview = () => {
     setInterviewState('pre-interview');
     setJobTitle('');
     setHistory([]);
+    setTranscript('');
+    setCurrentQuestion(null);
+    setIsLoading(false);
   };
 
   const renderContent = () => {
@@ -252,7 +293,7 @@ const InterviewUI = () => {
 
       case 'in-progress':
         return (
-          <motion.div 
+          <motion.div
             key="in-progress"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -267,7 +308,7 @@ const InterviewUI = () => {
               <QAHistory history={history} currentQuestion={currentQuestion} isLoading={isLoading} />
             </div>
             <Button
-              onClick={endInterview}
+              onClick={forceEndInterview}
               variant="destructive"
               className="fixed bottom-6 right-6 h-16 w-16 rounded-full shadow-lg z-50 animate-pulse"
               size="icon"
@@ -314,7 +355,7 @@ const InterviewUI = () => {
         );
     }
   };
-  
+
   return (
     <div className="bg-gradient-to-br from-blue-50 via-indigo-50 to-purple-50 min-h-screen">
       <AnimatePresence mode="wait">
@@ -325,3 +366,5 @@ const InterviewUI = () => {
 };
 
 export default InterviewUI;
+
+    
