@@ -99,7 +99,7 @@ const InterviewUI = () => {
 
   const handleSpeechPause = useCallback(() => {
     const finalTranscript = transcript.trim();
-    if (!finalTranscript || !currentQuestion) return;
+    if (!isListening || !finalTranscript || !currentQuestion) return;
 
     if (recognitionRef.current) {
         recognitionRef.current.stop();
@@ -112,7 +112,7 @@ const InterviewUI = () => {
 
     processAnswer(finalTranscript, currentQuestion, history);
 
-  }, [transcript, currentQuestion, history, processAnswer]);
+  }, [transcript, currentQuestion, history, processAnswer, isListening]);
 
   useEffect(() => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -132,6 +132,11 @@ const InterviewUI = () => {
 
     recognition.onstart = () => setIsListening(true);
     recognition.onend = () => {
+        // This can be triggered by calling .stop() or by browser behavior
+        // We only want to process if we were actively listening
+        if (isListening) {
+          handleSpeechPause();
+        }
         setIsListening(false);
     };
     recognition.onerror = (event: any) => {
@@ -148,20 +153,17 @@ const InterviewUI = () => {
     recognition.onresult = (event: any) => {
       if (pauseTimeoutRef.current) clearTimeout(pauseTimeoutRef.current);
 
-      let finalTranscript = transcript;
-      let interimTranscript = '';
+      let finalTranscript = '';
       for (let i = event.resultIndex; i < event.results.length; ++i) {
-        if (event.results[i].isFinal) {
-          finalTranscript += event.results[i][0].transcript.trim() + ' ';
-        } else {
-            interimTranscript += event.results[i][0].transcript;
-        }
+          if (event.results[i].isFinal) {
+              finalTranscript += event.results[i][0].transcript.trim() + ' ';
+          }
       }
-      // For a more responsive feel, we can update the transcript with interim results
-      // but only the final transcript is processed.
-      // Here we just update the final transcript when it's ready.
-      setTranscript(finalTranscript);
 
+      if (finalTranscript) {
+          setTranscript(prev => prev + finalTranscript);
+      }
+      
       pauseTimeoutRef.current = setTimeout(() => {
         handleSpeechPause();
       }, 2500);
@@ -174,12 +176,13 @@ const InterviewUI = () => {
       if (pauseTimeoutRef.current) clearTimeout(pauseTimeoutRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [toast, handleSpeechPause]);
+  }, [toast, handleSpeechPause, isListening]);
 
   const startRecording = () => {
     if (recognitionRef.current && !isListening) {
       setTranscript('');
       setIsAnswering(true);
+      setIsListening(true); // Manually set listening state here
       recognitionRef.current.start();
     }
   };
@@ -370,5 +373,3 @@ const InterviewUI = () => {
 };
 
 export default InterviewUI;
-
-    
