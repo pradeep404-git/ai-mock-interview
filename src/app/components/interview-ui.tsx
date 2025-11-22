@@ -3,18 +3,18 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import WebcamFeed from './webcam-feed';
-import TranscriptionBox from './transcription-box';
 import QAHistory from './qa-history';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Loader2, Play, Square, Mic, Bot, Award } from 'lucide-react';
+import { Loader2, Play, Square, Mic, Bot, Award, Send } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import useLocalStorage from '@/app/hooks/use-local-storage';
 import { QAPair } from '@/lib/types';
 import { generateInitialQuestion } from '@/ai/flows/generate-initial-question';
 import { analyzeUserAnswer } from '@/ai/flows/analyze-user-answer';
 import { generateFollowUpQuestion } from '@/ai/flows/generate-follow-up-question';
+import { Textarea } from '@/components/ui/textarea';
 
 declare global {
   interface Window {
@@ -31,9 +31,8 @@ const InterviewUI = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [currentQuestion, setCurrentQuestion] = useState<string | null>(null);
-  const [transcript, setTranscript] = useState('');
+  const [currentAnswer, setCurrentAnswer] = useState('');
   const [history, setHistory] = useLocalStorage<QAPair[]>('interviewHistory', []);
-  const [isAnswering, setIsAnswering] = useState(false);
   const { toast } = useToast();
 
   const recognitionRef = useRef<any>(null);
@@ -46,9 +45,8 @@ const InterviewUI = () => {
     if (pauseTimeoutRef.current) clearTimeout(pauseTimeoutRef.current);
     setInterviewState('finished');
     setIsListening(false);
-    setIsAnswering(false);
     setCurrentQuestion(null);
-    setTranscript('');
+    setCurrentAnswer('');
     toast({
       title: "Interview Complete!",
       description: `Great job! You've completed all ${INTERVIEW_LENGTH} questions.`,
@@ -57,8 +55,22 @@ const InterviewUI = () => {
   }, [toast]);
 
   const processAnswer = useCallback(async (answer: string, question: string, currentHistory: QAPair[]) => {
+    if (!answer.trim()) {
+      toast({
+        variant: "destructive",
+        title: "No Answer Provided",
+        description: "Please provide an answer before submitting.",
+      });
+      return;
+    }
+
     setIsLoading(true);
-    setIsAnswering(false);
+    
+    if (isListening) {
+      recognitionRef.current?.stop();
+      setIsListening(false);
+    }
+    
     try {
       const analysis = await analyzeUserAnswer({ answer });
 
@@ -70,7 +82,7 @@ const InterviewUI = () => {
       };
       const updatedHistory = [...currentHistory, newHistoryEntry];
       setHistory(updatedHistory);
-      setTranscript('');
+      setCurrentAnswer('');
 
       if (updatedHistory.length >= INTERVIEW_LENGTH) {
         endInterview();
@@ -95,25 +107,8 @@ const InterviewUI = () => {
     } finally {
       setIsLoading(false);
     }
-  }, [setHistory, toast, endInterview]);
+  }, [setHistory, toast, endInterview, isListening]);
 
-
-  const handleSpeechPause = useCallback(() => {
-    const finalTranscript = transcript.trim();
-    if (!isListening || !finalTranscript || !currentQuestion) return;
-
-    if (recognitionRef.current) {
-        recognitionRef.current.stop();
-    }
-    setIsListening(false);
-    if (pauseTimeoutRef.current) {
-        clearTimeout(pauseTimeoutRef.current);
-        pauseTimeoutRef.current = null;
-    }
-
-    processAnswer(finalTranscript, currentQuestion, history);
-
-  }, [transcript, currentQuestion, history, processAnswer, isListening]);
 
   useEffect(() => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -154,27 +149,16 @@ const InterviewUI = () => {
     };
 
     recognition.onresult = (event: any) => {
-      if (pauseTimeoutRef.current) clearTimeout(pauseTimeoutRef.current);
-
-      let interimTranscript = '';
       let finalTranscript = '';
-
       for (let i = event.resultIndex; i < event.results.length; ++i) {
         if (event.results[i].isFinal) {
             finalTranscript += event.results[i][0].transcript.trim() + ' ';
-        } else {
-            interimTranscript += event.results[i][0].transcript;
         }
       }
       
-      // We only update the transcript with the final version to avoid rerenders
       if (finalTranscript) {
-          setTranscript(prev => (prev + finalTranscript).trim() + ' ');
+          setCurrentAnswer(prev => (prev.trim() + ' ' + finalTranscript.trim()).trim());
       }
-      
-      pauseTimeoutRef.current = setTimeout(() => {
-        handleSpeechPause();
-      }, 2500);
     };
 
     recognitionRef.current = recognition;
@@ -185,9 +169,15 @@ const InterviewUI = () => {
       }
       if (pauseTimeoutRef.current) clearTimeout(pauseTimeoutRef.current);
     };
-  }, [toast, handleSpeechPause, isAnswering]);
+  }, [toast]);
 
-  const startRecording = async () => {
+  const toggleRecording = async () => {
+    if (isListening) {
+      recognitionRef.current?.stop();
+      setIsListening(false);
+      return;
+    }
+
     if (!recognitionRef.current) {
       toast({ variant: "destructive", title: "Recognizer unavailable", description: "SpeechRecognition not initialized." });
       return;
@@ -204,9 +194,6 @@ const InterviewUI = () => {
       });
       return;
     }
-  
-    setTranscript('');
-    setIsAnswering(true);
   
     try {
       recognitionRef.current.start();
@@ -244,11 +231,10 @@ const InterviewUI = () => {
       return;
     }
     setHistory([]);
-    setTranscript('');
+    setCurrentAnswer('');
     setInterviewState('in-progress');
     setIsLoading(true);
     setCurrentQuestion(null);
-    setIsAnswering(false);
 
     try {
       const { question } = await generateInitialQuestion({ jobTitle });
@@ -275,11 +261,17 @@ const InterviewUI = () => {
     setInterviewState('pre-interview');
     setJobTitle('');
     setHistory([]);
-    setTranscript('');
+    setCurrentAnswer('');
     setCurrentQuestion(null);
     setIsLoading(false);
-    setIsAnswering(false);
   };
+
+  const handleSubmitAnswer = () => {
+    if (currentQuestion) {
+      processAnswer(currentAnswer, currentQuestion, history);
+    }
+  };
+
 
   const renderContent = () => {
     switch (interviewState) {
@@ -346,15 +338,40 @@ const InterviewUI = () => {
           >
             <div className="md:w-1/2 flex flex-col gap-6">
               <WebcamFeed />
-              <TranscriptionBox transcript={transcript} isListening={isListening} />
+              <Card className="flex-grow flex flex-col shadow-lg">
+                <CardHeader>
+                  <CardTitle className="text-lg font-semibold">Your Answer</CardTitle>
+                  <CardDescription>You can type or use the microphone to answer.</CardDescription>
+                </CardHeader>
+                <CardContent className="flex-grow flex flex-col">
+                  <div className="relative flex-grow">
+                    <Textarea
+                      placeholder="Your answer..."
+                      value={currentAnswer}
+                      onChange={(e) => setCurrentAnswer(e.target.value)}
+                      className="h-full resize-none pr-12"
+                      disabled={isLoading}
+                    />
+                    <Button
+                      size="icon"
+                      variant={isListening ? "destructive" : "outline"}
+                      onClick={toggleRecording}
+                      className="absolute top-2 right-2"
+                      disabled={isLoading}
+                    >
+                      <Mic className="h-5 w-5" />
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
             </div>
             <div className="md:w-1/2 flex flex-col">
               <QAHistory history={history} currentQuestion={currentQuestion} isLoading={isLoading} />
-                 {!isLoading && currentQuestion && !isAnswering && (
+                 {!isLoading && currentQuestion && (
                 <div className="mt-4 flex justify-center">
-                  <Button onClick={startRecording} size="lg" className="h-16 text-xl">
-                    <Mic className="mr-2 h-6 w-6" />
-                    Start Answering
+                  <Button onClick={handleSubmitAnswer} size="lg" className="h-16 text-xl">
+                    <Send className="mr-2 h-6 w-6" />
+                    Submit Answer
                   </Button>
                 </div>
               )}
