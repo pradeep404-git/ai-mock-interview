@@ -146,7 +146,6 @@ const InterviewUI = () => {
     };
     recognition.onerror = (event: any) => {
        if (event.error !== 'no-speech' && event.error !== 'aborted') {
-        console.error("Speech Recognition Error:", event.error);
         toast({
           variant: "destructive",
           title: "Speech Recognition Error",
@@ -366,3 +365,5 @@ const InterviewUI = () => {
 };
 
 export default InterviewUI;
+
+    
