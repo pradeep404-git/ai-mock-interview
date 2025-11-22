@@ -41,11 +41,12 @@ const InterviewUI = () => {
 
   const endInterview = useCallback(() => {
     if (recognitionRef.current) {
-      recognitionRef.current.stop();
+      recognitionRef.current.abort();
     }
     if (pauseTimeoutRef.current) clearTimeout(pauseTimeoutRef.current);
     setInterviewState('finished');
     setIsListening(false);
+    setIsAnswering(false);
     setCurrentQuestion(null);
     setTranscript('');
     toast({
@@ -130,17 +131,19 @@ const InterviewUI = () => {
     recognition.interimResults = true;
     recognition.lang = 'en-US';
 
-    recognition.onstart = () => setIsListening(true);
-    recognition.onend = () => {
-        // This can be triggered by calling .stop() or by browser behavior
-        // We only want to process if we were actively listening
-        if (isListening) {
-          handleSpeechPause();
-        }
-        setIsListening(false);
+    recognition.onstart = () => {
+      console.log("recognition started");
+      setIsListening(true);
     };
+    
+    recognition.onend = () => {
+      console.log("recognition ended");
+      setIsListening(false);
+    };
+
     recognition.onerror = (event: any) => {
-       if (event.error !== 'no-speech' && event.error !== 'aborted') {
+      console.error("recognition error:", event);
+      if (event?.error && event.error !== 'no-speech' && event.error !== 'aborted') {
         toast({
           variant: "destructive",
           title: "Speech Recognition Error",
@@ -153,15 +156,20 @@ const InterviewUI = () => {
     recognition.onresult = (event: any) => {
       if (pauseTimeoutRef.current) clearTimeout(pauseTimeoutRef.current);
 
+      let interimTranscript = '';
       let finalTranscript = '';
-      for (let i = event.resultIndex; i < event.results.length; ++i) {
-          if (event.results[i].isFinal) {
-              finalTranscript += event.results[i][0].transcript.trim() + ' ';
-          }
-      }
 
+      for (let i = event.resultIndex; i < event.results.length; ++i) {
+        if (event.results[i].isFinal) {
+            finalTranscript += event.results[i][0].transcript.trim() + ' ';
+        } else {
+            interimTranscript += event.results[i][0].transcript;
+        }
+      }
+      
+      // We only update the transcript with the final version to avoid rerenders
       if (finalTranscript) {
-          setTranscript(prev => prev + finalTranscript);
+          setTranscript(prev => (prev + finalTranscript).trim() + ' ');
       }
       
       pauseTimeoutRef.current = setTimeout(() => {
@@ -172,18 +180,57 @@ const InterviewUI = () => {
     recognitionRef.current = recognition;
 
     return () => {
-      recognition.abort();
+      if(recognitionRef.current) {
+        recognitionRef.current.abort();
+      }
       if (pauseTimeoutRef.current) clearTimeout(pauseTimeoutRef.current);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [toast, handleSpeechPause, isListening]);
+  }, [toast, handleSpeechPause, isAnswering]);
 
-  const startRecording = () => {
-    if (recognitionRef.current && !isListening) {
-      setTranscript('');
-      setIsAnswering(true);
-      setIsListening(true); // Manually set listening state here
+  const startRecording = async () => {
+    if (!recognitionRef.current) {
+      toast({ variant: "destructive", title: "Recognizer unavailable", description: "SpeechRecognition not initialized." });
+      return;
+    }
+  
+    try {
+      await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (err) {
+      console.error("getUserMedia failed:", err);
+      toast({
+        variant: "destructive",
+        title: "Microphone Permission",
+        description: "Please allow microphone access in your browser.",
+      });
+      return;
+    }
+  
+    setTranscript('');
+    setIsAnswering(true);
+  
+    try {
       recognitionRef.current.start();
+    } catch (err: any) {
+      console.error("recognition.start error:", err);
+      if (err?.name === 'InvalidStateError' || /already/i.test(String(err))) {
+        try {
+          recognitionRef.current.stop();
+          recognitionRef.current.start();
+        } catch (e) {
+          console.error("restart failed:", e);
+          toast({
+            variant: "destructive",
+            title: "Mic Start Failed",
+            description: "Could not start speech recognition. Try again.",
+          });
+        }
+      } else {
+        toast({
+          variant: "destructive",
+          title: "Mic Start Failed",
+          description: String(err),
+        });
+      }
     }
   };
 
@@ -220,8 +267,6 @@ const InterviewUI = () => {
   };
 
   const forceEndInterview = () => {
-    if(recognitionRef.current) recognitionRef.current.stop();
-    if(pauseTimeoutRef.current) clearTimeout(pauseTimeoutRef.current);
     endInterview();
   }
 
