@@ -49,7 +49,7 @@ const InterviewUI = () => {
     setCurrentAnswer('');
     toast({
       title: "Interview Complete!",
-      description: `Great job! You've completed all ${INTERVIEW_LENGTH} questions.`,
+      description: `Great job! You've completed the interview.`,
       duration: 5000,
     });
   }, [toast]);
@@ -379,11 +379,11 @@ const InterviewUI = () => {
             <Button
               onClick={forceEndInterview}
               variant="destructive"
-              className="fixed bottom-6 right-6 h-16 w-16 rounded-full shadow-lg z-50 animate-pulse"
-              size="icon"
-              aria-label="End Interview"
+              className="fixed bottom-6 right-6 h-16 w-48 rounded-full shadow-lg z-50"
+              size="lg"
             >
-              <Square className="h-7 w-7" />
+              <Square className="mr-2 h-6 w-6" />
+              Submit Test
             </Button>
           </motion.div>
         );
